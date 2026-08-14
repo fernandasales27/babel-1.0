@@ -1,0 +1,14 @@
+# Repositórios clonados
+repos_cache/
+
+# Dataset gerado
+Babel/
+
+# Resultados da mineração
+commits.jsonl
+selected_repos.jsonl
+violations.jsonl
+
+# Python
+__pycache__/
+*.pyc
