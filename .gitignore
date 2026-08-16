@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Repositórios clonados
 repos_cache/
 
@@ -12,3 +13,7 @@ violations.jsonl
 # Python
 __pycache__/
 *.pyc
+=======
+__pycache__/
+*.pyc
+>>>>>>> 68d7d30 (Add Babel linter mining pipeline)
