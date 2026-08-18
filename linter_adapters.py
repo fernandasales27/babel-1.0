@@ -16,6 +16,11 @@ Contrato que toda classe adapter precisa seguir:
   - __init__(self, args): recebe o namespace ja parseado do argparse
   - get_version(self) -> str
   - has_own_config(self, repo_dir: Path) -> bool
+    checagem LOCAL (repo ja clonado), usada na etapa 3 por commit.
+  - is_adopted_remote(cls, session, owner, repo, branch) -> bool
+    classmethod, checagem REMOTA via API do GitHub (sem clonar), usada
+    na etapa 1 pra pre-filtrar candidatos que nunca adotaram o linter.
+    Mesma logica de deteccao de has_own_config, so que via API.
   - run(self, repo_dir: Path, files: list[str]) -> list[dict]
     cada dict ja normalizado, com estas chaves:
     file_path (RELATIVO ao repo_dir, use "/" como separador),
@@ -24,6 +29,7 @@ Contrato que toda classe adapter precisa seguir:
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -32,7 +38,32 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Optional
 
+import requests
+
 from common import run_cmd
+
+GITHUB_API = "https://api.github.com"
+
+
+def _github_file_exists(session: requests.Session, owner: str, repo: str, path: str, branch: str) -> bool:
+    """Checa via API (sem clonar) se um arquivo existe naquele caminho, no
+    HEAD da branch informada. 404 = nao existe; 200 = existe."""
+    response = session.get(f"{GITHUB_API}/repos/{owner}/{repo}/contents/{path}", params={"ref": branch})
+    return response.status_code == 200
+
+
+def _github_file_content(session: requests.Session, owner: str, repo: str, path: str, branch: str) -> Optional[str]:
+    """Baixa o conteudo (decodificado) de um arquivo via API. None se nao existir."""
+    response = session.get(f"{GITHUB_API}/repos/{owner}/{repo}/contents/{path}", params={"ref": branch})
+    if response.status_code != 200:
+        return None
+    data = response.json()
+    if data.get("encoding") != "base64":
+        return None
+    try:
+        return base64.b64decode(data["content"]).decode("utf-8", errors="ignore")
+    except (ValueError, KeyError):
+        return None
 
 
 class RuffAdapter:
@@ -66,6 +97,17 @@ class RuffAdapter:
             except OSError:
                 pass
         return False
+
+    @classmethod
+    def is_adopted_remote(cls, session: requests.Session, owner: str, repo: str, branch: str) -> bool:
+        """Mesma checagem de has_own_config, mas via API do GitHub, sem
+        precisar clonar -- usado na etapa 1 pra pre-filtrar candidatos que
+        nunca adotaram o ruff, antes de gastar clone/checkout com eles."""
+        for fname in cls.RUFF_CONFIG_FILENAMES:
+            if _github_file_exists(session, owner, repo, fname, branch):
+                return True
+        content = _github_file_content(session, owner, repo, "pyproject.toml", branch)
+        return content is not None and "[tool.ruff" in content
 
     def run(self, repo_dir: Path, files: list[str]) -> list[dict]:
         if not files:
@@ -158,6 +200,16 @@ class CheckstyleAdapter:
             if candidate.exists():
                 return candidate
         return None
+
+    @classmethod
+    def is_adopted_remote(cls, session: requests.Session, owner: str, repo: str, branch: str) -> bool:
+        """Mesma checagem de has_own_config, mas via API do GitHub, sem
+        precisar clonar -- usado na etapa 1 pra pre-filtrar candidatos que
+        nunca adotaram o checkstyle, antes de gastar clone/checkout."""
+        return any(
+            _github_file_exists(session, owner, repo, path, branch)
+            for path in cls.OWN_CONFIG_CANDIDATES
+        )
 
     def run(self, repo_dir: Path, files: list[str]) -> list[dict]:
         if not files:

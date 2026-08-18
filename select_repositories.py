@@ -5,19 +5,25 @@ Etapa 1 do pipeline de mineracao de violacoes de linters (dataset "Babel").
 
 Busca repositorios candidatos no GitHub via API de busca, aplica os
 criterios de selecao definidos (sem fork, licenca permissiva, nome sem
-padroes de "toy repo", contribuidores minimos, atividade recente) e faz
-uma amostragem estratificada por tamanho para gerar a lista de
-repositorios a serem minerados.
+padroes de "toy repo", ADOTA O LINTER escolhido, contribuidores minimos,
+atividade recente) e faz uma amostragem estratificada por tamanho para
+gerar a lista de repositorios a serem minerados.
+
+O filtro de adocao (--linter) e essencial pro objetivo do dataset: ele so
+faz sentido pra estudar como devs lidam com warnings de um linter que eles
+DE FATO usam -- rodar em repos que nunca configuraram aquela ferramenta
+mediria outra coisa (violacoes de um ruleset que ninguem pediu).
 
 Uso:
     export GITHUB_TOKEN="ghp_xxx"
-    python select_repositories.py --language Python --target-per-bucket 1
-    python select_repositories.py --language Java --target-per-bucket 1
+    python select_repositories.py --language Python --linter ruff --target-per-bucket 1
+    python select_repositories.py --language Java --linter checkstyle --target-per-bucket 1
 
 Saida:
     selected_repos.jsonl  (um objeto JSON por repositorio selecionado,
     ja no formato da tabela `repositories` do schema do dataset).
-    Rodar para linguagens diferentes acumula no mesmo arquivo (modo append).
+    Rodar para linguagens/linters diferentes acumula no mesmo arquivo
+    (modo append).
 """
 
 from __future__ import annotations
@@ -35,6 +41,8 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 import requests
+
+from linter_adapters import ADAPTERS
 
 GITHUB_API = "https://api.github.com"
 
@@ -80,6 +88,7 @@ class CandidateRepo:
     license_spdx: str
     pushed_at: str
     size_bucket: str
+    linter: str
     contributors_count: Optional[int] = None
 
 
@@ -172,7 +181,7 @@ def size_bucket_for(size_kb: int) -> str:
 
 
 def build_candidate(
-    session: requests.Session, repo_item: dict, language: str, fetch_contributors: bool
+    session: requests.Session, repo_item: dict, language: str, linter_name: str, fetch_contributors: bool
 ) -> CandidateRepo:
     contributors_count = None
     if fetch_contributors:
@@ -190,26 +199,46 @@ def build_candidate(
         license_spdx=(repo_item.get("license") or {}).get("spdx_id", ""),
         pushed_at=repo_item["pushed_at"],
         size_bucket=size_bucket_for(repo_item["size"]),
+        linter=linter_name,
         contributors_count=contributors_count,
     )
 
 
 def filter_and_enrich(
-    session: requests.Session, raw_items: Iterable[dict], language: str, check_contributors: bool
+    session: requests.Session, raw_items: Iterable[dict], language: str, linter_name: str, check_contributors: bool
 ) -> list[CandidateRepo]:
+    adapter_cls = ADAPTERS[linter_name]
     filtered: list[CandidateRepo] = []
+    stats = {"nome": 0, "licenca": 0, "nao_adota_linter": 0, "contribuidores": 0}
+
     for item in raw_items:
         if not passes_name_filter(item["name"]):
+            stats["nome"] += 1
             continue
         if not passes_license_filter(item):
+            stats["licenca"] += 1
             continue
 
-        candidate = build_candidate(session, item, language, fetch_contributors=check_contributors)
+        # Filtro de adocao: so aceita repos que de fato tem config propria
+        # do linter no HEAD atual -- checado via API, sem clonar. E o que
+        # garante que o dataset mede "devs que usam o linter", nao
+        # "qualquer repo dessa linguagem".
+        if not adapter_cls.is_adopted_remote(session, item["owner"]["login"], item["name"], item["default_branch"]):
+            stats["nao_adota_linter"] += 1
+            continue
+
+        candidate = build_candidate(session, item, language, linter_name, fetch_contributors=check_contributors)
 
         if check_contributors and (candidate.contributors_count or 0) < MIN_CONTRIBUTORS:
+            stats["contribuidores"] += 1
             continue
 
         filtered.append(candidate)
+
+    logging.info(
+        "Descartados -- nome: %d | licenca: %d | nao adota %s: %d | contribuidores: %d",
+        stats["nome"], stats["licenca"], linter_name, stats["nao_adota_linter"], stats["contribuidores"],
+    )
     return filtered
 
 
@@ -234,6 +263,10 @@ def stratified_sample(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Seleciona repositorios candidatos para o dataset Babel")
     parser.add_argument("--language", required=True, help="Linguagem do GitHub (ex: Python, Java)")
+    parser.add_argument(
+        "--linter", required=True, choices=sorted(ADAPTERS.keys()),
+        help="So aceita repos que ja adotam este linter (checado via API antes de clonar)",
+    )
     parser.add_argument("--target-per-bucket", type=int, default=1, help="Quantos repos selecionar por faixa de tamanho")
     parser.add_argument(
         "--skip-contributors-check",
@@ -255,9 +288,9 @@ def main() -> None:
     logging.info("Total de candidatos brutos: %d", len(raw_items))
 
     candidates = filter_and_enrich(
-        session, raw_items, args.language, check_contributors=not args.skip_contributors_check
+        session, raw_items, args.language, args.linter, check_contributors=not args.skip_contributors_check
     )
-    logging.info("Candidatos apos filtros (nome/licenca/contribuidores): %d", len(candidates))
+    logging.info("Candidatos apos todos os filtros: %d", len(candidates))
 
     selected = stratified_sample(candidates, args.target_per_bucket)
     logging.info("Repositorios selecionados: %d", len(selected))

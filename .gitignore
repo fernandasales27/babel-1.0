@@ -1,11 +1,12 @@
-<<<<<<< HEAD
-# Repositórios clonados
+
+# Cloned repositories
+
 repos_cache/
 
-# Dataset gerado
+# Generated dataset
 Babel/
 
-# Resultados da mineração
+# Mining results
 commits.jsonl
 selected_repos.jsonl
 violations.jsonl
@@ -13,7 +14,4 @@ violations.jsonl
 # Python
 __pycache__/
 *.pyc
-=======
-__pycache__/
-*.pyc
->>>>>>> 68d7d30 (Add Babel linter mining pipeline)
+
